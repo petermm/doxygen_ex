@@ -135,11 +135,9 @@ tests, and a documentation smoke check from committed fixtures on Elixir
 
 - Input focuses on Doxygen file XML for `.c`/`.h` files and struct XML. Standalone
   union, group, directory, and C++ class compounds are not supported.
-- Invalid XML can raise a parser exit; missing optional XML fields are tolerated.
-- Conversion currently uses application-wide directory settings and an ETS
-  cache. Run conversions sequentially within one BEAM instance.
+- Malformed or unreadable XML files fail fast with `DoxygenEx.ParseError` (and cause
+  `mix doxygen_ex` to exit with a `Mix.Error` naming the offending file); missing
+  optional XML fields are tolerated.
 - XML symbol names become atoms. Use XML from trusted projects; this is not a
   service for accepting arbitrary uploads.
-- Same-named files from different directories merge into one module, and
-  function arity inference does not fully parse nested C declarators.
 - Description formatting supports a subset of Doxygen markup.

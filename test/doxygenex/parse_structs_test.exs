@@ -94,14 +94,16 @@ defmodule DoxygenEx.ParseStructsTest do
       assert result == nil
     end
 
-    test "handles malformed XML gracefully" do
+    test "fails with ParseError on malformed XML" do
       malformed_xml = "<invalid>xml</broken>"
 
       temp_dir = create_temp_xml_dir([{"malformed.xml", malformed_xml}])
       temp_file = Path.join(temp_dir, "malformed.xml")
 
       try do
-        catch_exit(ParseStructs.parse_struct_file(temp_file))
+        assert_raise DoxygenEx.ParseError, ~r/malformed\.xml/, fn ->
+          ParseStructs.parse_struct_file(temp_file)
+        end
       after
         cleanup_temp_dir(temp_dir)
       end

@@ -422,13 +422,13 @@ defmodule DoxygenEx.ParseFunctionsTest do
       assert ParseFunctions.extract_typedefs(xml) == []
     end
 
-    test "handles malformed XML gracefully" do
+    test "fails with ParseError on malformed XML" do
       malformed_xml = "<invalid>xml</broken>"
 
-      catch_exit(ParseFunctions.extract_functions(malformed_xml))
-      catch_exit(ParseFunctions.extract_enums(malformed_xml))
-      catch_exit(ParseFunctions.extract_macros(malformed_xml))
-      catch_exit(ParseFunctions.extract_typedefs(malformed_xml))
+      assert_raise DoxygenEx.ParseError, fn -> ParseFunctions.extract_functions(malformed_xml) end
+      assert_raise DoxygenEx.ParseError, fn -> ParseFunctions.extract_enums(malformed_xml) end
+      assert_raise DoxygenEx.ParseError, fn -> ParseFunctions.extract_macros(malformed_xml) end
+      assert_raise DoxygenEx.ParseError, fn -> ParseFunctions.extract_typedefs(malformed_xml) end
     end
   end
 end

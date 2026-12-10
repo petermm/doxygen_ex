@@ -247,34 +247,59 @@ defmodule DoxygenEx do
     end)
   end
 
-  # Deduplicate functions based on name and signature
-  # Prefer functions from .c files over .h files (implementations over declarations)
+  # Deduplicate items by {type, name, arity}.
+  # Prefer full struct definitions over typedefs, .c implementations over .h declarations,
+  # and populated docs over placeholder fallback text.
   def deduplicate_functions(functions) do
     functions
-    |> Enum.group_by(fn func -> {func.name, func.signature} end)
-    |> Enum.map(fn {_key, duplicate_functions} ->
-      # If we have multiple functions with the same name/signature, prefer .c over .h
-      duplicate_functions
-      |> Enum.sort_by(fn func ->
-        case func.source do
-          %{file: file} when is_binary(file) ->
-            cond do
-              # Prefer .c files (implementations)
-              String.ends_with?(file, ".c") -> 0
-              # .h files second (declarations)
-              String.ends_with?(file, ".h") -> 1
-              # Other files last
-              true -> 2
-            end
+    |> Enum.group_by(fn func ->
+      type = Map.get(func, :type, :function)
+      sig = Map.get(func, :signature, "")
 
-          # No source info last
-          _ ->
-            3
+      arity =
+        if type in [:function, :macro] do
+          ParseStructs.count_params(sig)
+        else
+          0
         end
-      end)
-      # Take the first (highest priority) function
+
+      {type, func.name, arity}
+    end)
+    |> Enum.map(fn {_key, duplicate_functions} ->
+      duplicate_functions
+      |> Enum.sort_by(&deduplication_priority/1)
       |> List.first()
     end)
+  end
+
+  defp deduplication_priority(item) do
+    type = Map.get(item, :type, :function)
+    sig = to_string(Map.get(item, :signature, ""))
+    doc = to_string(Map.get(item, :doc, ""))
+
+    kind_rank =
+      if type == :type do
+        if String.starts_with?(sig, "%") or String.starts_with?(sig, "struct "), do: 0, else: 1
+      else
+        0
+      end
+
+    file_rank =
+      case Map.get(item, :source) do
+        %{file: file} when is_binary(file) ->
+          cond do
+            String.ends_with?(file, ".c") -> 0
+            String.ends_with?(file, ".h") -> 1
+            true -> 2
+          end
+
+        _ ->
+          3
+      end
+
+    doc_rank = if doc not in ["", "No description available"], do: 0, else: 1
+
+    {kind_rank, file_rank, doc_rank}
   end
 
   # Generate module name from file name

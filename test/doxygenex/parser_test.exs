@@ -165,9 +165,12 @@ defmodule DoxygenEx.ParserTest do
       assert is_list(items)
     end
 
-    test "handles malformed XML gracefully" do
+    test "fails with ParseError on malformed XML" do
       malformed_xml = "<invalid>xml</broken>"
-      catch_exit(Parser.parse_xml_content(malformed_xml, "test.xml"))
+
+      assert_raise DoxygenEx.ParseError, ~r/test\.xml/, fn ->
+        Parser.parse_xml_content(malformed_xml, "test.xml")
+      end
     end
 
     test "handles XML without compound name" do

@@ -23,31 +23,22 @@ defmodule DoxygenEx.XmlProcessor do
   """
   def process_xml(xml_content, xml_path) do
     start_time = System.monotonic_time(:millisecond)
+    parsed_xml = Parser.parse_xml!(xml_content, xml_path)
+    compound_info = extract_compound_info_fast(parsed_xml)
 
-    try do
-      xml_content = parse_xml(xml_content)
-      compound_info = extract_compound_info_fast(xml_content)
-
-      result =
-        case compound_info.kind do
-          "struct" -> extract_structs(xml_content)
-          _ -> extract_all_elements(xml_content)
-        end
-
-      processing_time = System.monotonic_time(:millisecond) - start_time
-
-      if processing_time > 100 do
-        Logger.info(
-          "Optimized processing of #{Path.basename(xml_path)} took #{processing_time}ms"
-        )
+    result =
+      case compound_info.kind do
+        "struct" -> extract_structs(parsed_xml)
+        _ -> extract_all_elements(parsed_xml)
       end
 
-      result
-    rescue
-      e ->
-        Logger.warning("Failed to process #{xml_path}: #{Exception.message(e)}")
-        []
+    processing_time = System.monotonic_time(:millisecond) - start_time
+
+    if processing_time > 100 do
+      Logger.info("Optimized processing of #{Path.basename(xml_path)} took #{processing_time}ms")
     end
+
+    result
   end
 
   @doc """
@@ -70,12 +61,14 @@ defmodule DoxygenEx.XmlProcessor do
   Single-pass extraction of all elements with type-based processing.
   """
   def extract_all_elements(xml_content) do
-    xml_content = parse_xml(xml_content)
+    parsed_xml = Parser.parse_xml!(xml_content)
+
     # Index the file-level listing once, using Doxygen line numbers.
-    file_source = xml_content |> xpath(~x"//compounddef/programlisting"o) |> index_source_lines()
+    file_source =
+      parsed_xml |> xpath(~x"//compounddef/programlisting"o) |> index_source_lines()
 
     # Single XPath query to get all public members
-    all_members = xml_content |> xpath(@all_members_xpath)
+    all_members = parsed_xml |> xpath(@all_members_xpath)
 
     # Process all members in a single pass, categorizing by kind
     all_members
@@ -283,7 +276,9 @@ defmodule DoxygenEx.XmlProcessor do
 
   # Optimized struct extraction
   def extract_structs(xml_content) do
-    xml_content
+    parsed_xml = Parser.parse_xml!(xml_content)
+
+    parsed_xml
     |> xpath(@struct_xpath)
     |> Enum.map(&extract_struct_data_fast/1)
     |> Enum.map(&build_struct_fast/1)
@@ -414,7 +409,8 @@ defmodule DoxygenEx.XmlProcessor do
     }
   end
 
-  defp normalize_enum_name(name, location) when is_binary(name) do
+  @doc false
+  def normalize_enum_name(name, location) when is_binary(name) do
     trimmed_name = String.trim(name)
 
     if trimmed_name == "" or String.starts_with?(trimmed_name, "@") do
@@ -438,7 +434,7 @@ defmodule DoxygenEx.XmlProcessor do
     end
   end
 
-  defp normalize_enum_name(_name, _location), do: "anonymous_enum"
+  def normalize_enum_name(_name, _location), do: "anonymous_enum"
 
   defp build_macro_fast(data) do
     brief = Parser.extract_text_content(data.brief)
@@ -645,9 +641,6 @@ defmodule DoxygenEx.XmlProcessor do
       end
     end)
   end
-
-  defp parse_xml(xml) when is_binary(xml), do: SweetXml.parse(xml)
-  defp parse_xml(xml), do: xml
 
   defp extract_codeline_content_fast(codeline) do
     highlights = codeline |> xpath(~x".//highlight"l)

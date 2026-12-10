@@ -32,17 +32,11 @@ defmodule DoxygenEx.ParseStructs do
   end
 
   # Parse struct content from XML
-  def parse_struct_content(xml_content, _file_path) do
-    try do
-      parsed_xml = SweetXml.parse(xml_content)
+  def parse_struct_content(xml_content, file_path) do
+    parsed_xml = DoxygenEx.Parser.parse_xml!(xml_content, file_path)
 
-      XmlProcessor.extract_structs(parsed_xml)
-      |> List.first()
-    rescue
-      e ->
-        Logger.warning("Failed to parse struct XML: #{Exception.message(e)}")
-        nil
-    end
+    XmlProcessor.extract_structs(parsed_xml)
+    |> List.first()
   end
 
   # Build module node for ExDoc
@@ -160,9 +154,34 @@ defmodule DoxygenEx.ParseStructs do
 
           {type_priority, doc.id}
         end)
+        |> ensure_unique_doc_ids()
 
       {sorted_docs, Enum.reverse(typespecs)}
     end)
+  end
+
+  defp ensure_unique_doc_ids(docs) do
+    {unique_docs, _used_ids} =
+      Enum.map_reduce(docs, MapSet.new(), fn doc, used_ids ->
+        if MapSet.member?(used_ids, doc.id) do
+          unique_id = next_unique_doc_id(doc.id, 2, used_ids)
+          {%{doc | id: unique_id}, MapSet.put(used_ids, unique_id)}
+        else
+          {doc, MapSet.put(used_ids, doc.id)}
+        end
+      end)
+
+    unique_docs
+  end
+
+  defp next_unique_doc_id(base_id, n, used_ids) do
+    candidate = "#{base_id}-#{n}"
+
+    if MapSet.member?(used_ids, candidate) do
+      next_unique_doc_id(base_id, n + 1, used_ids)
+    else
+      candidate
+    end
   end
 
   # Build module documentation
@@ -306,23 +325,124 @@ defmodule DoxygenEx.ParseStructs do
     }
   end
 
-  # Count parameters in a signature
-  def count_params(signature) do
-    # Extract parameter list from signature
-    case Regex.run(~r/\(([^)]*)\)/, signature) do
-      [_, params_str] ->
-        params_str
-        |> String.trim()
-        |> case do
-          "" -> 0
-          "void" -> 0
-          params -> params |> String.split(",") |> length()
+  # Count parameters in a signature, tracking parenthesis depth for nested declarators
+  def count_params(signature) when is_binary(signature) do
+    trimmed = String.trim(signature)
+
+    cond do
+      String.starts_with?(trimmed, "#define ") ->
+        if Regex.match?(~r/^#define\s+[A-Za-z_][A-Za-z0-9_]*\(/, trimmed) do
+          extract_balanced_param_string(trimmed) |> count_top_level_params()
+        else
+          0
         end
 
-      _ ->
-        0
+      true ->
+        case extract_function_param_string(trimmed) do
+          nil -> 0
+          params_str -> count_top_level_params(params_str)
+        end
     end
   end
+
+  def count_params(_), do: 0
+
+  defp extract_function_param_string(signature) do
+    case :binary.match(signature, "(") do
+      {idx, 1} ->
+        after_open = binary_part(signature, idx + 1, byte_size(signature) - idx - 1)
+        trimmed_after = String.trim_leading(after_open)
+
+        if String.starts_with?(trimmed_after, "*") do
+          # Function pointer return type such as `int (*fn(int a, int b))(int)`
+          case find_balanced_parens(signature, idx) do
+            {inner, next_pos} ->
+              case :binary.match(inner, "(") do
+                {inner_idx, 1} ->
+                  elem(find_balanced_parens(inner, inner_idx), 0)
+
+                :nomatch ->
+                  case :binary.match(signature, "(",
+                         scope: {next_pos, byte_size(signature) - next_pos}
+                       ) do
+                    {next_idx, 1} -> elem(find_balanced_parens(signature, next_idx), 0)
+                    :nomatch -> nil
+                  end
+              end
+
+            nil ->
+              nil
+          end
+        else
+          case find_balanced_parens(signature, idx) do
+            {params_str, _} -> params_str
+            nil -> nil
+          end
+        end
+
+      :nomatch ->
+        nil
+    end
+  end
+
+  defp extract_balanced_param_string(signature) do
+    case :binary.match(signature, "(") do
+      {idx, 1} ->
+        case find_balanced_parens(signature, idx) do
+          {params_str, _} -> params_str
+          nil -> ""
+        end
+
+      :nomatch ->
+        ""
+    end
+  end
+
+  defp find_balanced_parens(str, open_idx) do
+    rest = binary_part(str, open_idx + 1, byte_size(str) - open_idx - 1)
+    scan_balanced_parens(rest, 1, open_idx + 1, [])
+  end
+
+  defp scan_balanced_parens(<<>>, _depth, _pos, _acc), do: nil
+
+  defp scan_balanced_parens(<<"(", rest::binary>>, depth, pos, acc) do
+    scan_balanced_parens(rest, depth + 1, pos + 1, ["(" | acc])
+  end
+
+  defp scan_balanced_parens(<<")", _rest::binary>>, 1, pos, acc) do
+    {acc |> Enum.reverse() |> IO.iodata_to_binary(), pos + 1}
+  end
+
+  defp scan_balanced_parens(<<")", rest::binary>>, depth, pos, acc) do
+    scan_balanced_parens(rest, depth - 1, pos + 1, [")" | acc])
+  end
+
+  defp scan_balanced_parens(<<ch::utf8, rest::binary>>, depth, pos, acc) do
+    char = <<ch::utf8>>
+    scan_balanced_parens(rest, depth, pos + byte_size(char), [char | acc])
+  end
+
+  defp count_top_level_params(params_str) do
+    case String.trim(params_str) do
+      "" -> 0
+      "void" -> 0
+      trimmed -> count_top_level_commas(trimmed, 0, 1)
+    end
+  end
+
+  defp count_top_level_commas(<<>>, _depth, count), do: count
+
+  defp count_top_level_commas(<<"(", rest::binary>>, depth, count),
+    do: count_top_level_commas(rest, depth + 1, count)
+
+  defp count_top_level_commas(<<")", rest::binary>>, depth, count) when depth > 0,
+    do: count_top_level_commas(rest, depth - 1, count)
+
+  defp count_top_level_commas(<<",", rest::binary>>, 0, count),
+    do: count_top_level_commas(rest, 0, count + 1)
+
+  defp count_top_level_commas(<<_ch::utf8, rest::binary>>, depth, count),
+    do: count_top_level_commas(rest, depth, count)
 
   # Helper function to fix unclosed backticks in final content
   defp fix_unclosed_backticks_in_content(content) when is_binary(content) do

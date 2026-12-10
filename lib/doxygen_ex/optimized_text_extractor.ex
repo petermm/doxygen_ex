@@ -94,8 +94,11 @@ defmodule DoxygenEx.OptimizedTextExtractor do
           # Handle ref elements for ExDoc links
           refid = get_attribute_value_fast(attributes, :refid)
           text_content = extract_text_from_children_iterative(ref_children)
-          link_target = get_type_link_target_fast(text_content, refid)
-          ["[#{text_content}](#{link_target})" | acc]
+
+          case get_type_link_target_fast(text_content, refid) do
+            nil -> [text_content | acc]
+            link_target -> ["[#{text_content}](#{link_target})" | acc]
+          end
 
         {:xmlElement, :computeroutput, _, _, _, _, _, _, grandchildren, _, _, _} ->
           ["`#{extract_plain_text_from_children_iterative(grandchildren)}`" | acc]
@@ -181,8 +184,11 @@ defmodule DoxygenEx.OptimizedTextExtractor do
         {:xmlElement, :ref, _, _, _, _, _, attributes, ref_children, _, _, _} ->
           refid = get_attribute_value_fast(attributes, :refid)
           text_content = extract_text_from_children_iterative(ref_children)
-          link_target = get_type_link_target_fast(text_content, refid)
-          {:cont, ["[#{text_content}](#{link_target})" | acc]}
+
+          case get_type_link_target_fast(text_content, refid) do
+            nil -> {:cont, [text_content | acc]}
+            link_target -> {:cont, ["[#{text_content}](#{link_target})" | acc]}
+          end
 
         {:xmlElement, _, _, _, _, _, _, _, grandchildren, _, _, _} ->
           {:cont, [extract_text_from_children_iterative(grandchildren) | acc]}

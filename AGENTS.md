@@ -11,7 +11,8 @@
 
 - `lib/doxygen_ex.ex` - top-level conversion pipeline, ExDoc invocation, and Makeup C signature highlighting
 - `lib/doxygen_ex/config.ex` - configuration defaults (`:doxygen_ex, :exdoc`), file patterns, and optional `atomvm_groups/0` preset
-- `lib/doxygen_ex/parser.ex` - XML directory scanning, parsing, module merging, and type/link cache lookups
+- `lib/doxygen_ex/parse_error.ex` - `DoxygenEx.ParseError` exception raised on malformed or unreadable XML input
+- `lib/doxygen_ex/parser.ex` - XML directory scanning, fail-fast XML parsing (`parse_xml!/2`), module merging/disambiguation, and process-scoped `refid` reference resolution
 - `lib/doxygen_ex/xml_processor.ex` - single-pass XML extraction: document-order C types, `linked_type`, `<array>` suffixes, macro/enum initializers, and `bodyfile == file` source extraction guards
 - `lib/doxygen_ex/optimized_text_extractor.ex` - inline Doxygen markup extraction (`<computeroutput>`, `<emphasis>`, `<bold>`, `<ulink>`, `<sp>`)
 - `lib/doxygen_ex/doc_builder.ex` - Markdown section assembly and `fix_unclosed_backticks/1`
@@ -68,4 +69,5 @@ rm -rf tmp/ci-xml tmp/ci-docs
    - Lost inline code or formatting in descriptions: check `lib/doxygen_ex/optimized_text_extractor.ex`.
    - Section Markdown, parameter lists, or backtick escaping: check `lib/doxygen_ex/doc_builder.ex`.
    - Module grouping, `doc_line`, anchors, or ExDoc node structure: check `lib/doxygen_ex/parse_structs.ex`.
-4. Conversion relies on application-env XML directory configuration and an ETS type cache, so conversions within a single BEAM VM should run sequentially.
+4. Reference resolution indexes symbols per `DoxygenEx.Parser.parse_xml_directory/1` call in process-local state (using Doxygen `refid` first, then type/name fallbacks, or plain text when unresolved) so concurrent conversions stay isolated.
+5. Invalid or unreadable XML raises `DoxygenEx.ParseError` (caught and converted to `Mix.Error` by `mix doxygen_ex`) so CI builds fail instead of silently dropping modules.

@@ -229,6 +229,19 @@ defmodule DoxygenEx.RegressionTest do
     </doxygen>
     """
 
+    dir =
+      create_temp_xml_dir([
+        {"context_8h.xml",
+         "<doxygen><compounddef kind=\"file\" id=\"context_8h\"><compoundname>context.h</compoundname><innerclass refid=\"struct_context\">Context</innerclass></compounddef></doxygen>"},
+        {"monitor_8h.xml",
+         "<doxygen><compounddef kind=\"file\" id=\"monitor_8h\"><compoundname>monitor.h</compoundname><innerclass refid=\"struct_monitor\">Monitor</innerclass></compounddef></doxygen>"},
+        {"term_8h.xml",
+         "<doxygen><compounddef kind=\"file\" id=\"term_8h\"><compoundname>term.h</compoundname><memberdef kind=\"typedef\" id=\"term__typedef_8h\" prot=\"public\"><name>term</name><type>uint32_t</type></memberdef></compounddef></doxygen>"}
+      ])
+
+    Application.put_env(:doxygen_ex, :xml_dir, dir)
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+
     [func] = XmlProcessor.extract_all_elements(xml)
     assert func.signature =~ "struct Monitor * enif_release_resource"
     assert func.doc =~ "`enif_release_resource`"
@@ -243,6 +256,15 @@ defmodule DoxygenEx.RegressionTest do
   end
 
   test "struct signatures omit markdown links and struct members keep C types and closed backticks" do
+    dir =
+      create_temp_xml_dir([
+        {"context_8h.xml",
+         "<doxygen><compounddef kind=\"file\" id=\"context_8h\"><compoundname>context.h</compoundname><innerclass refid=\"struct_context\">Context</innerclass></compounddef></doxygen>"}
+      ])
+
+    Application.put_env(:doxygen_ex, :xml_dir, dir)
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+
     xml = """
     <doxygen>
       <compounddef kind="struct">
@@ -361,5 +383,277 @@ defmodule DoxygenEx.RegressionTest do
     assert enum.doc =~ "- `CryptoMd5`\n"
     refute enum.doc =~ "`CryptoMd5` -"
     assert enum.doc =~ "- `CryptoSha256` - SHA-256"
+  end
+
+  test "resolves function, macro, enum value, and struct field refs by refid with plain-text fallback" do
+    xml = """
+    <doxygen>
+      <compounddef kind="file" id="api_8h">
+        <compoundname>api.h</compoundname>
+        <memberdef kind="function" id="api_8h_1func" prot="public">
+          <name>init_ctx</name>
+          <type>int</type>
+          <argsstring>(int a, int b)</argsstring>
+          <briefdescription><para>Initialize context</para></briefdescription>
+          <param><type>int</type><declname>a</declname></param>
+          <param><type>int</type><declname>b</declname></param>
+          <location file="api.h" line="10"/>
+        </memberdef>
+        <memberdef kind="define" id="api_8h_1macro" prot="public">
+          <name>MAX_VAL</name>
+          <param><defname>a</defname></param>
+          <param><defname>b</defname></param>
+          <initializer>((a) &gt; (b) ? (a) : (b))</initializer>
+          <location file="api.h" line="20"/>
+        </memberdef>
+        <memberdef kind="enum" id="api_8h_1enum" prot="public">
+          <name>Status</name>
+          <enumvalue id="api_8h_1status_ok">
+            <name>STATUS_OK</name>
+            <initializer>= 0</initializer>
+          </enumvalue>
+          <location file="api.h" line="30"/>
+        </memberdef>
+        <memberdef kind="function" id="api_8h_1caller" prot="public">
+          <name>use_api</name>
+          <type>void</type>
+          <argsstring>(void)</argsstring>
+          <briefdescription>
+            <para>Calls <ref refid="api_8h_1func" kindref="member">init_ctx</ref>, <ref refid="api_8h_1macro" kindref="member">MAX_VAL</ref>, <ref refid="api_8h_1status_ok" kindref="member">STATUS_OK</ref>, <ref refid="struct_box_1field_x" kindref="member">Box.x</ref>, and <ref refid="nonexistent_1sym" kindref="member">unknown_sym</ref>.</para>
+          </briefdescription>
+          <location file="api.h" line="40"/>
+        </memberdef>
+        <innerclass refid="union_foo" prot="public">foo_union</innerclass>
+      </compounddef>
+    </doxygen>
+    """
+
+    struct_xml = """
+    <doxygen>
+      <compounddef kind="struct" id="struct_box">
+        <compoundname>Box</compoundname>
+        <memberdef kind="variable" id="struct_box_1field_x" prot="public">
+          <name>x</name>
+          <type>int</type>
+        </memberdef>
+        <location file="api.h" line="5"/>
+      </compounddef>
+    </doxygen>
+    """
+
+    union_xml = """
+    <doxygen>
+      <compounddef kind="union" id="union_foo">
+        <compoundname>foo_union</compoundname>
+        <location file="api.h" line="6"/>
+      </compounddef>
+    </doxygen>
+    """
+
+    dir =
+      create_temp_xml_dir([
+        {"api_8h.xml", xml},
+        {"struct_box.xml", struct_xml},
+        {"union_foo.xml", union_xml}
+      ])
+
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+
+    [{"api", items}] = Parser.parse_xml_directory(dir)
+    caller = Enum.find(items, &(&1.name == :use_api))
+
+    assert caller.doc =~ "[init_ctx](api.html#init_ctx/2)"
+    assert caller.doc =~ "[MAX_VAL](api.html#MAX_VAL/2)"
+    assert caller.doc =~ "[STATUS_OK](api.html#Status)"
+    assert caller.doc =~ "[Box.x](api.html#Box)"
+    assert caller.doc =~ "unknown_sym"
+    refute caller.doc =~ "unknown_sym.html"
+    assert Parser.get_type_link_target("unknown_sym", "nonexistent_1sym") == nil
+    assert Parser.get_type_link_target("foo_union", "union_foo") == nil
+  end
+
+  test "concurrent conversions stay isolated per process without cache bleed" do
+    make_xml = fn mod_name, fn_name ->
+      """
+      <doxygen><compounddef kind="file" id="#{mod_name}_8h"><compoundname>#{mod_name}.h</compoundname>
+        <memberdef kind="typedef" id="#{mod_name}_8h_1t" prot="public"><name>SharedType</name><type>int</type><location file="#{mod_name}.h" line="1"/></memberdef>
+        <memberdef kind="function" id="#{mod_name}_8h_1f" prot="public">
+          <name>#{fn_name}</name><type>SharedType</type><argsstring>(void)</argsstring>
+          <briefdescription><para>Uses <ref refid="#{mod_name}_8h_1t" kindref="member">SharedType</ref>.</para></briefdescription>
+          <location file="#{mod_name}.h" line="2"/>
+        </memberdef>
+      </compounddef></doxygen>
+      """
+    end
+
+    dir1 = create_temp_xml_dir([{"alpha_8h.xml", make_xml.("alpha", "alpha_fn")}])
+    dir2 = create_temp_xml_dir([{"beta_8h.xml", make_xml.("beta", "beta_fn")}])
+    out1 = Path.join(dir1, "html")
+    out2 = Path.join(dir2, "html")
+
+    on_exit(fn ->
+      cleanup_temp_dir(dir1)
+      cleanup_temp_dir(dir2)
+    end)
+
+    tasks = [
+      Task.async(fn -> DoxygenEx.convert(dir1, out1) end),
+      Task.async(fn -> DoxygenEx.convert(dir2, out2) end)
+    ]
+
+    assert [:ok, :ok] == Task.await_many(tasks, 15_000)
+
+    alpha_html = File.read!(Path.join(out1, "alpha.html"))
+    beta_html = File.read!(Path.join(out2, "beta.html"))
+
+    assert alpha_html =~ "href=\"alpha.html#SharedType\""
+    refute alpha_html =~ "beta.html"
+    assert beta_html =~ "href=\"beta.html#SharedType\""
+    refute beta_html =~ "alpha.html"
+  end
+
+  test "fails fast with ParseError and Mix.Error when any XML file is malformed" do
+    dir =
+      create_temp_xml_dir([
+        {"valid_8c.xml", sample_function_xml()},
+        {"broken_8c.xml", "<invalid>xml</broken>"}
+      ])
+
+    struct_dir =
+      create_temp_xml_dir([
+        {"valid_8c.xml", sample_function_xml()},
+        {"struct_broken.xml", "<broken><unclosed>"}
+      ])
+
+    out = Path.join(dir, "html")
+    struct_out = Path.join(struct_dir, "html")
+
+    on_exit(fn ->
+      cleanup_temp_dir(dir)
+      cleanup_temp_dir(struct_dir)
+    end)
+
+    assert_raise DoxygenEx.ParseError, ~r/broken_8c\.xml/, fn ->
+      DoxygenEx.convert(dir, out)
+    end
+
+    assert_raise Mix.Error, ~r/broken_8c\.xml/, fn ->
+      Mix.Tasks.DoxygenEx.run(["--xml-dir", dir, "--output-dir", out])
+    end
+
+    assert_raise DoxygenEx.ParseError, ~r/struct_broken\.xml/, fn ->
+      DoxygenEx.convert(struct_dir, struct_out)
+    end
+  end
+
+  test "counts parameters accurately for nested C function pointers and macros" do
+    assert ParseStructs.count_params("int reg(void (*cb)(int, int), int n)") == 2
+    assert ParseStructs.count_params("int (*get_cb(int a, int b))(int, long)") == 2
+
+    assert ParseStructs.count_params(
+             "void foo(int (*cb)(void (*inner)(int, int), char), void *ctx, int flag)"
+           ) == 3
+
+    assert ParseStructs.count_params("#define MASK (1 << 3)") == 0
+    assert ParseStructs.count_params("#define MAX(a, b)") == 2
+    assert ParseStructs.count_params("#define CALL_CB(cb, ctx)") == 2
+    assert ParseStructs.count_params("#define EMPTY()") == 0
+  end
+
+  test "deduplicates header/source functions, struct/typedef pairs, and enum/typedef pairs" do
+    header_xml = """
+    <doxygen><compounddef kind="file" id="item_8h"><compoundname>item.h</compoundname>
+      <memberdef kind="function" id="item_8h_1f" prot="public">
+        <name>make_item</name><type>int</type><argsstring>(int)</argsstring>
+        <briefdescription><para>Header decl</para></briefdescription>
+        <param><type>int</type></param>
+        <location file="item.h" line="5"/>
+      </memberdef>
+      <memberdef kind="typedef" id="item_8h_1td" prot="public">
+        <name>diy_fp</name><type>struct diy_fp</type>
+        <location file="item.h" line="10"/>
+      </memberdef>
+      <memberdef kind="enum" id="item_8h_1en" prot="public">
+        <name>color</name>
+        <enumvalue><name>RED</name></enumvalue>
+        <location file="item.h" line="15"/>
+      </memberdef>
+      <memberdef kind="typedef" id="item_8h_1ten" prot="public">
+        <name>color</name><type>enum color</type>
+        <location file="item.h" line="16"/>
+      </memberdef>
+    </compounddef></doxygen>
+    """
+
+    source_xml = """
+    <doxygen><compounddef kind="file" id="item_8c"><compoundname>item.c</compoundname>
+      <memberdef kind="function" id="item_8c_1f" prot="public">
+        <name>make_item</name><type>int</type><argsstring>(int count)</argsstring>
+        <briefdescription><para>Source impl</para></briefdescription>
+        <param><type>int</type><declname>count</declname></param>
+        <location file="item.c" line="20"/>
+      </memberdef>
+    </compounddef></doxygen>
+    """
+
+    struct_xml =
+      String.replace(sample_struct_xml(), "SampleStruct", "diy_fp")
+      |> String.replace("sample.h", "item.h")
+
+    dir =
+      create_temp_xml_dir([
+        {"item_8h.xml", header_xml},
+        {"item_8c.xml", source_xml},
+        {"structdiy__fp.xml", struct_xml}
+      ])
+
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+
+    modules = Parser.parse_xml_directory(dir)
+    [node] = ParseStructs.build_module_node(modules, %{})
+
+    doc_ids =
+      node.docs_groups
+      |> Enum.flat_map(& &1.docs)
+      |> Enum.map(& &1.id)
+
+    assert length(doc_ids) == length(Enum.uniq(doc_ids))
+    assert Enum.count(doc_ids, &(&1 == "make_item/1")) == 1
+    assert Enum.count(doc_ids, &(&1 == "diy_fp")) == 1
+    assert Enum.count(doc_ids, &(&1 == "color")) == 1
+
+    diy_node =
+      node.docs_groups
+      |> Enum.flat_map(& &1.docs)
+      |> Enum.find(&(&1.id == "diy_fp"))
+
+    assert String.starts_with?(diy_node.signature, "%diy_fp{")
+  end
+
+  test "disambiguates colliding subdirectory basenames while preserving header/source merges" do
+    file_xml = fn path, fn_name ->
+      name = Path.basename(path)
+
+      "<doxygen><compounddef kind=\"file\" id=\"#{fn_name}\"><compoundname>#{name}</compoundname><memberdef kind=\"function\" prot=\"public\"><name>#{fn_name}</name><type>void</type><argsstring>(void)</argsstring><location file=\"#{path}\" line=\"1\"/></memberdef><location file=\"#{path}\"/></compounddef></doxygen>"
+    end
+
+    dir =
+      create_temp_xml_dir([
+        {"a_2utils_8c.xml", file_xml.("src/a/utils.c", "utils_a_fn")},
+        {"b_2utils_8c.xml", file_xml.("src/b/utils.c", "utils_b_fn")},
+        {"foo_8h.xml", file_xml.("include/foo.h", "foo_h_fn")},
+        {"foo_8c.xml", file_xml.("src/foo.c", "foo_c_fn")}
+      ])
+
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+
+    modules = Map.new(Parser.parse_xml_directory(dir))
+
+    assert Map.has_key?(modules, "a_utils")
+    assert Map.has_key?(modules, "b_utils")
+    assert Map.has_key?(modules, "foo")
+    assert Enum.any?(modules["a_utils"], &(&1.name == :utils_a_fn))
+    assert Enum.any?(modules["b_utils"], &(&1.name == :utils_b_fn))
+    assert Enum.map(modules["foo"], & &1.name) |> Enum.sort() == [:foo_c_fn, :foo_h_fn]
   end
 end

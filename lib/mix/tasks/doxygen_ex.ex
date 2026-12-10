@@ -39,7 +39,12 @@ defmodule Mix.Tasks.DoxygenEx do
 
     unless File.dir?(xml_path), do: Mix.raise("XML directory does not exist: #{xml_path}")
 
-    DoxygenEx.convert(xml_path, output_path)
+    try do
+      DoxygenEx.convert(xml_path, output_path)
+    rescue
+      e in DoxygenEx.ParseError -> Mix.raise(Exception.message(e))
+    end
+
     Mix.shell().info("Documentation generated successfully!")
     Mix.shell().info("Open #{output_path}/index.html to view the documentation.")
   end

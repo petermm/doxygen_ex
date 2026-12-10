@@ -19,9 +19,55 @@ defmodule DoxygenEx.Parser do
     DocBuilder
   }
 
+  @doc """
+  Safely parses XML content, returning `{:ok, doc}` or `{:error, reason}` even when
+  the underlying XML scanner raises or exits.
+  """
+  def safe_parse_xml(xml) when is_binary(xml) do
+    try do
+      {:ok, SweetXml.parse(xml)}
+    rescue
+      e -> {:error, e}
+    catch
+      :exit, reason -> {:error, {:exit, reason}}
+    end
+  end
+
+  def safe_parse_xml(xml), do: {:ok, xml}
+
+  @doc """
+  Parses XML content or raises `DoxygenEx.ParseError` with file path context.
+  """
+  def parse_xml!(xml, path \\ nil) do
+    case safe_parse_xml(xml) do
+      {:ok, parsed} ->
+        parsed
+
+      {:error, reason} ->
+        raise DoxygenEx.ParseError,
+          path: path,
+          reason: reason,
+          message: format_parse_error_message(path, reason)
+    end
+  end
+
+  defp format_parse_error_message(path, reason) when is_binary(path) and path != "" do
+    "Failed to parse XML #{path}: #{format_parse_error_reason(reason)}"
+  end
+
+  defp format_parse_error_message(_path, reason) do
+    "Failed to parse XML: #{format_parse_error_reason(reason)}"
+  end
+
+  defp format_parse_error_reason({:exit, {:fatal, {detail, _, {:line, line}, {:col, col}}}}) do
+    "#{inspect(detail)} at line #{line}, column #{col}"
+  end
+
+  defp format_parse_error_reason(%{__exception__: true} = err), do: Exception.message(err)
+  defp format_parse_error_reason(reason), do: inspect(reason)
+
   # Parse all XML files in directory
   def parse_xml_directory(xml_dir) do
-    configure_xml_dir(xml_dir)
     start_time = System.monotonic_time(:millisecond)
 
     file_scan_start = System.monotonic_time(:millisecond)
@@ -38,19 +84,28 @@ defmodule DoxygenEx.Parser do
 
     # Separate struct files from function files
     {struct_files, function_files} =
-      xml_files
-      |> Enum.split_with(fn path -> Config.is_struct_file?(Path.basename(path)) end)
+      Enum.split_with(xml_files, fn path -> Config.is_struct_file?(Path.basename(path)) end)
 
     Logger.info(
       "Found #{length(function_files)} function files and #{length(struct_files)} struct files"
     )
+
+    # Build a process-scoped reference index (and disambiguated module map) before
+    # extracting descriptions so <ref> elements resolve without mutating global state.
+    ref_index = build_ref_index(xml_dir)
+
+    Process.put(:doxygen_ex_ref_context, %{
+      xml_dir: xml_dir,
+      ref_index: ref_index,
+      app_xml_dir: Application.get_env(:doxygen_ex, :xml_dir)
+    })
 
     # Parse function files and group by module
     func_parse_start = System.monotonic_time(:millisecond)
 
     function_modules =
       function_files
-      |> Enum.flat_map(&parse_xml_file/1)
+      |> Enum.flat_map(&parse_xml_file(&1, ref_index.file_to_module))
       |> DoxygenEx.group_by_module()
 
     func_parse_time = System.monotonic_time(:millisecond) - func_parse_start
@@ -61,7 +116,7 @@ defmodule DoxygenEx.Parser do
 
     struct_modules =
       struct_files
-      |> Enum.flat_map(&parse_struct_file_with_source/1)
+      |> Enum.flat_map(&parse_struct_file_with_source(&1, ref_index.path_to_module))
       |> DoxygenEx.group_by_module()
 
     struct_parse_time = System.monotonic_time(:millisecond) - struct_parse_start
@@ -80,24 +135,22 @@ defmodule DoxygenEx.Parser do
   end
 
   # Parse struct file and extract source information for proper grouping
-  defp parse_struct_file_with_source(xml_path) do
+  defp parse_struct_file_with_source(xml_path, path_to_module) do
     case ParseStructs.parse_struct_file(xml_path) do
       nil ->
         []
 
       struct_data ->
-        # Extract the source file information from the struct
-        source_module = extract_source_module_from_struct(struct_data, xml_path)
+        source_module = extract_source_module_from_struct(struct_data, xml_path, path_to_module)
         [{source_module, [struct_data]}]
     end
   end
 
   # Extract source module name from struct data or XML path
-  defp extract_source_module_from_struct(struct_data, xml_path) do
-    # Try to get source from struct data first
+  defp extract_source_module_from_struct(struct_data, xml_path, path_to_module) do
     case struct_data.source do
-      %{file: file} when is_binary(file) ->
-        DoxygenEx.generate_module_name(file)
+      %{file: file} when is_binary(file) and file != "" ->
+        Map.get(path_to_module, file) || DoxygenEx.generate_module_name(file)
 
       _ ->
         # Fallback to extracting from XML filename
@@ -109,7 +162,7 @@ defmodule DoxygenEx.Parser do
     end
   end
 
-  # Merge function and struct modules, combining items for the same module
+  # Merge function and struct modules, combining and deduplicating items per module
   defp merge_modules(function_modules, struct_modules) do
     all_modules = function_modules ++ struct_modules
 
@@ -119,6 +172,8 @@ defmodule DoxygenEx.Parser do
       all_items =
         module_groups
         |> Enum.flat_map(fn {_name, items} -> items end)
+        |> DoxygenEx.deduplicate_functions()
+        |> drop_redundant_enum_typedefs()
         |> Enum.sort_by(fn item ->
           # Sort by type first (functions, then types, then enums, then macros)
           case item.type do
@@ -137,11 +192,24 @@ defmodule DoxygenEx.Parser do
     |> Enum.sort_by(fn {module_name, _items} -> String.downcase(module_name) end)
   end
 
-  def parse_xml_file(xml_path) do
+  defp drop_redundant_enum_typedefs(items) do
+    enum_names =
+      items
+      |> Enum.filter(&(&1.type == :enum))
+      |> MapSet.new(& &1.name)
+
+    Enum.reject(items, fn item ->
+      item.type == :type and
+        MapSet.member?(enum_names, item.name) and
+        Regex.match?(~r/::\s*enum\b/, to_string(Map.get(item, :signature, "")))
+    end)
+  end
+
+  def parse_xml_file(xml_path, file_to_module \\ %{}) do
     case File.read(xml_path) do
       {:ok, xml_content} ->
         parse_start = System.monotonic_time(:millisecond)
-        result = parse_xml_content(xml_content, xml_path)
+        result = parse_xml_content(xml_content, xml_path, file_to_module)
         parse_time = System.monotonic_time(:millisecond) - parse_start
 
         Logger.info("File #{Path.basename(xml_path)}: parse=#{parse_time}ms")
@@ -149,29 +217,49 @@ defmodule DoxygenEx.Parser do
         result
 
       {:error, reason} ->
-        Logger.warning("Failed to read #{xml_path}: #{reason}")
-        []
+        raise DoxygenEx.ParseError,
+          path: xml_path,
+          reason: reason,
+          message: "Failed to read XML #{xml_path}: #{inspect(reason)}"
     end
   end
 
   # Parse XML content and extract functions or structs
-  def parse_xml_content(xml_content, xml_path) do
+  def parse_xml_content(xml_content, xml_path, file_to_module \\ %{}) do
+    parsed_xml = parse_xml!(xml_content, xml_path)
+
     try do
-      parsed_xml = if is_binary(xml_content), do: SweetXml.parse(xml_content), else: xml_content
       file_name = parsed_xml |> xpath(~x"//compounddef/compoundname/text()"s)
       compound_kind = parsed_xml |> xpath(~x"//compounddef/@kind"s)
+      loc_file = parsed_xml |> xpath(~x"//compounddef/location/@file"s)
 
       if file_name == "" do
         []
       else
         items = parse_xml_content_by_kind(parsed_xml, compound_kind)
-        module_name = DoxygenEx.generate_module_name(file_name)
+
+        module_name =
+          Map.get(file_to_module, xml_path) ||
+            Map.get(file_to_module, loc_file) ||
+            DoxygenEx.generate_module_name(file_name)
+
         [{module_name, items}]
       end
     rescue
+      e in DoxygenEx.ParseError ->
+        reraise e, __STACKTRACE__
+
       e ->
-        Logger.warning("Failed to parse #{xml_path}: #{Exception.message(e)}")
-        []
+        raise DoxygenEx.ParseError,
+          path: xml_path,
+          reason: e,
+          message: format_parse_error_message(xml_path, e)
+    catch
+      :exit, reason ->
+        raise DoxygenEx.ParseError,
+          path: xml_path,
+          reason: {:exit, reason},
+          message: format_parse_error_message(xml_path, {:exit, reason})
     end
   end
 
@@ -294,20 +382,19 @@ defmodule DoxygenEx.Parser do
     fix_unclosed_backticks(text_content)
   end
 
-  # Handle ref elements and convert them to ExDoc links
+  # Handle ref elements and convert them to ExDoc links when resolvable
   def extract_text_recursive({:xmlElement, :ref, _, _, _, _, _, attributes, children, _, _, _}) do
-    # Extract the refid attribute to determine the link target
     refid = get_attribute_value(attributes, :refid)
 
-    # Get the text content of the ref element
     text_content =
       children
       |> Enum.map(&extract_text_recursive/1)
       |> Enum.join("")
 
-    # Generate correct link based on type mapping
-    link_target = get_type_link_target(text_content, refid)
-    "[#{text_content}](#{link_target})"
+    case get_type_link_target(text_content, refid) do
+      nil -> text_content
+      link_target -> "[#{text_content}](#{link_target})"
+    end
   end
 
   def extract_text_recursive({:xmlElement, _, _, _, _, _, _, _, children, _, _, _}) do
@@ -361,22 +448,21 @@ defmodule DoxygenEx.Parser do
     ""
   end
 
-  # Handle ref elements and convert them to ExDoc links
+  # Handle ref elements and convert them to ExDoc links when resolvable
   def extract_main_description_recursive(
         {:xmlElement, :ref, _, _, _, _, _, attributes, children, _, _, _}
       ) do
-    # Extract the refid attribute to determine the link target
     refid = get_attribute_value(attributes, :refid)
 
-    # Get the text content of the ref element
     text_content =
       children
       |> Enum.map(&extract_main_description_recursive/1)
       |> Enum.join("")
 
-    # Generate correct link based on type mapping
-    link_target = get_type_link_target(text_content, refid)
-    "[#{text_content}](#{link_target})"
+    case get_type_link_target(text_content, refid) do
+      nil -> text_content
+      link_target -> "[#{text_content}](#{link_target})"
+    end
   end
 
   def extract_main_description_recursive({:xmlElement, _, _, _, _, _, _, _, children, _, _, _}) do
@@ -448,341 +534,391 @@ defmodule DoxygenEx.Parser do
     end
   end
 
-  # Generate the correct link target for a type reference
+  # Generate the link target for a symbol/type reference, or nil if unknown
   def get_type_link_target(text_content, refid) do
-    # Get cached type mapping
-    type_mapping = get_cached_type_mapping()
+    ref_index = get_current_ref_index()
 
-    # Try to find the type in our mapping
-    case Map.get(type_mapping, text_content) do
-      nil ->
-        # Fallback: try to determine from refid
-        case refid do
-          "struct" <> struct_name ->
-            "#{module_name_from_struct(String.trim_leading(struct_name, "_"))}.html##{text_content}"
+    cond do
+      is_binary(refid) and refid != "" and Map.has_key?(ref_index.by_refid, refid) ->
+        Map.fetch!(ref_index.by_refid, refid)
 
-          "term__typedef_8h_" <> _ ->
-            "term.html##{text_content}"
+      Map.has_key?(ref_index.type_mapping, text_content) ->
+        "#{Map.fetch!(ref_index.type_mapping, text_content)}.html##{text_content}"
 
-          _ ->
-            "#{text_content}.html##{text_content}"
-        end
+      Map.has_key?(ref_index.by_name, text_content) ->
+        Map.fetch!(ref_index.by_name, text_content)
 
-      module_name ->
-        "#{module_name}.html##{text_content}"
+      true ->
+        nil
     end
   end
 
-  # Get cached type mapping, building it once if not already cached
-  def get_cached_type_mapping() do
-    case :ets.lookup(:doxygenex_cache, :type_mapping) do
-      [{:type_mapping, mapping}] ->
-        mapping
+  # Returns the type mapping for the current conversion context
+  def get_cached_type_mapping do
+    get_current_ref_index().type_mapping
+  end
 
-      [] ->
-        start_time = System.monotonic_time(:millisecond)
-        mapping = build_type_mapping()
-        build_time = System.monotonic_time(:millisecond) - start_time
+  defp get_current_ref_index do
+    env_xml_dir = Application.get_env(:doxygen_ex, :xml_dir)
 
-        if build_time > 100 do
-          Logger.info("Type mapping build took #{build_time}ms")
-        end
+    case Process.get(:doxygen_ex_ref_context) do
+      %{ref_index: ref_index, app_xml_dir: ^env_xml_dir} ->
+        ref_index
 
-        :ets.insert(:doxygenex_cache, {:type_mapping, mapping})
-        mapping
+      _ ->
+        build_ref_index(env_xml_dir || "doc/xml")
     end
-  rescue
-    ArgumentError ->
-      # ETS table doesn't exist, create it and try again
-      :ets.new(:doxygenex_cache, [:named_table, :public, :set])
-      get_cached_type_mapping()
   end
 
-  # Build a mapping of type names to their module files by scanning XML files
-  defp build_type_mapping() do
-    scan_xml_files_for_types()
+  defp empty_ref_index do
+    %{
+      by_refid: %{},
+      by_name: %{},
+      type_mapping: %{},
+      file_to_module: %{},
+      path_to_module: %{}
+    }
   end
 
-  # Scan XML files to build dynamic type mapping
-  defp scan_xml_files_for_types() do
-    xml_dir = configured_xml_dir()
-
-    if File.exists?(xml_dir) do
+  defp build_ref_index(xml_dir) do
+    if is_binary(xml_dir) and File.dir?(xml_dir) do
       xml_files =
         xml_dir
         |> File.ls!()
-        |> Enum.filter(&String.ends_with?(&1, ".xml"))
+        |> Enum.filter(&(String.ends_with?(&1, ".xml") and Config.is_source_file?(&1)))
 
-      # Process non-struct files first (higher priority)
-      non_struct_files = Enum.reject(xml_files, &Config.is_struct_file?/1)
-      struct_files = Enum.filter(xml_files, &Config.is_struct_file?/1)
+      {struct_files, non_struct_files} =
+        Enum.split_with(xml_files, &Config.is_struct_file?/1)
 
-      # Build mapping with non-struct files taking priority
-      initial_mapping =
-        Enum.reduce(non_struct_files, %{}, fn filename, acc ->
-          xml_path = Path.join(xml_dir, filename)
-          extract_types_from_xml_file(xml_path, acc)
+      # Sort non-struct files so header declarations (.h) take priority over .c implementations
+      sorted_non_struct =
+        Enum.sort_by(non_struct_files, fn filename ->
+          cond do
+            String.ends_with?(filename, "_8h.xml") -> {0, filename}
+            String.ends_with?(filename, "_8c.xml") -> {1, filename}
+            true -> {2, filename}
+          end
         end)
 
-      # Add struct files only if types are not already mapped
-      Enum.reduce(struct_files, initial_mapping, fn filename, acc ->
+      parsed_non_struct =
+        sorted_non_struct
+        |> Enum.flat_map(fn filename ->
+          xml_path = Path.join(xml_dir, filename)
+          read_and_parse_xml(xml_path, filename)
+        end)
+
+      {file_to_module, path_to_module} = compute_module_name_maps(parsed_non_struct)
+
+      ref_index = %{
+        empty_ref_index()
+        | file_to_module: file_to_module,
+          path_to_module: path_to_module
+      }
+
+      after_non_struct =
+        Enum.reduce(parsed_non_struct, ref_index, fn {xml_path, filename, parsed_xml}, acc ->
+          module_name =
+            Map.get(file_to_module, xml_path) ||
+              simple_filename_to_module(Path.basename(filename, ".xml"))
+
+          index_file_compound(parsed_xml, module_name, acc)
+        end)
+
+      struct_files
+      |> Enum.sort()
+      |> Enum.reduce(after_non_struct, fn filename, acc ->
         xml_path = Path.join(xml_dir, filename)
-        extract_types_from_xml_file_if_not_exists(xml_path, acc)
+
+        case read_and_parse_xml(xml_path, filename) do
+          [{^xml_path, ^filename, parsed_xml}] ->
+            index_struct_compound(parsed_xml, filename, path_to_module, acc)
+
+          _ ->
+            acc
+        end
       end)
     else
-      # Fallback to minimal static mapping if XML directory not found
-      %{
-        "term" => "term",
-        "GlobalContext" => "globalcontext",
-        "Context" => "context"
-      }
+      empty_ref_index()
     end
   end
 
-  # Extract type definitions from a single XML file
-  defp extract_types_from_xml_file(xml_path, acc) do
-    try do
-      case File.read(xml_path) do
-        {:ok, xml_content} ->
-          filename = Path.basename(xml_path, ".xml")
-          module_name = derive_module_name_from_filename(filename)
+  defp read_and_parse_xml(xml_path, filename) do
+    case File.read(xml_path) do
+      {:ok, raw} ->
+        [{xml_path, filename, parse_xml!(raw, xml_path)}]
 
-          xml_content = SweetXml.parse(xml_content)
+      {:error, reason} ->
+        raise DoxygenEx.ParseError,
+          path: xml_path,
+          reason: reason,
+          message: "Failed to read XML #{xml_path}: #{inspect(reason)}"
+    end
+  end
 
-          # Extract struct definitions
-          struct_types = extract_struct_types_from_xml(xml_content)
+  defp compute_module_name_maps(parsed_non_struct) do
+    entries =
+      Enum.flat_map(parsed_non_struct, fn {xml_path, filename, parsed_xml} ->
+        kind = xpath(parsed_xml, ~x"//compounddef/@kind"s)
+        compoundname = xpath(parsed_xml, ~x"//compounddef/compoundname/text()"s)
+        loc_file = xpath(parsed_xml, ~x"//compounddef/location/@file"s)
 
-          # Extract typedef definitions
-          typedef_types = extract_typedef_types_from_xml(xml_content)
+        if kind == "file" and compoundname != "" do
+          source_path = if loc_file != "", do: loc_file, else: compoundname
+          base_module = DoxygenEx.generate_module_name(compoundname)
+          ext = source_path |> Path.extname() |> String.downcase()
 
-          # Extract enum definitions
-          enum_types = extract_enum_types_from_xml(xml_content)
+          dir_segments =
+            source_path
+            |> Path.dirname()
+            |> Path.split()
+            |> Enum.reject(&(&1 in [".", "/"]))
 
-          # Extract innerclass references (for types used but defined elsewhere)
-          innerclass_types = extract_innerclass_types_from_xml(xml_content)
+          [
+            %{
+              xml_path: xml_path,
+              filename: filename,
+              loc_file: loc_file,
+              base_module: base_module,
+              ext: ext,
+              dir_segments: dir_segments
+            }
+          ]
+        else
+          []
+        end
+      end)
 
-          # Add all found types to the mapping
-          all_types = struct_types ++ typedef_types ++ enum_types ++ innerclass_types
+    entries
+    |> Enum.group_by(&{&1.base_module, &1.ext})
+    |> Enum.reduce({%{}, %{}}, fn {_key, group}, {f_map, p_map} ->
+      distinct_dirs = group |> Enum.map(& &1.dir_segments) |> Enum.uniq()
+      non_empty_dirs = Enum.reject(distinct_dirs, &(&1 == []))
 
-          Enum.reduce(all_types, acc, fn type_name, mapping ->
-            Map.put(mapping, type_name, module_name)
+      resolved_entries =
+        if length(distinct_dirs) > 1 and non_empty_dirs != [] do
+          prefix_len = smallest_unique_dir_depth(distinct_dirs)
+
+          Enum.map(group, fn entry ->
+            prefix = dir_prefix(entry.dir_segments, prefix_len)
+
+            mod =
+              if prefix == "" do
+                entry.base_module
+              else
+                "#{prefix}_#{entry.base_module}"
+              end
+
+            {entry, mod}
           end)
-
-        {:error, _} ->
-          acc
-      end
-    rescue
-      _ -> acc
-    end
-  end
-
-  # Extract type definitions from a single XML file only if they don't already exist
-  defp extract_types_from_xml_file_if_not_exists(xml_path, acc) do
-    try do
-      case File.read(xml_path) do
-        {:ok, xml_content} ->
-          filename = Path.basename(xml_path, ".xml")
-          xml_content = SweetXml.parse(xml_content)
-          source_file = xpath(xml_content, ~x"//compounddef/location/@file"s)
-
-          module_name =
-            if source_file == "",
-              do: derive_module_name_from_filename(filename),
-              else: DoxygenEx.generate_module_name(source_file)
-
-          # Extract struct definitions
-          struct_types = extract_struct_types_from_xml(xml_content)
-
-          # Extract typedef definitions
-          typedef_types = extract_typedef_types_from_xml(xml_content)
-
-          # Extract enum definitions
-          enum_types = extract_enum_types_from_xml(xml_content)
-
-          # Extract innerclass references (for types used but defined elsewhere)
-          innerclass_types = extract_innerclass_types_from_xml(xml_content)
-
-          # Add only types that don't already exist in the mapping
-          all_types = struct_types ++ typedef_types ++ enum_types ++ innerclass_types
-
-          Enum.reduce(all_types, acc, fn type_name, mapping ->
-            case Map.has_key?(mapping, type_name) do
-              # Type already exists, don't override
-              true -> mapping
-              false -> Map.put(mapping, type_name, module_name)
-            end
-          end)
-
-        {:error, _} ->
-          acc
-      end
-    rescue
-      _ -> acc
-    end
-  end
-
-  # Extract struct type names from XML content
-  defp extract_struct_types_from_xml(xml_content) do
-    try do
-      xml_content
-      |> xpath(~x"//compounddef[@kind='struct']/compoundname/text()"ls)
-      |> Enum.map(&normalize_xpath_text/1)
-    rescue
-      _ -> []
-    end
-  end
-
-  # Extract typedef type names from XML content
-  def extract_typedef_types_from_xml(xml_content) do
-    try do
-      xml_content
-      |> xpath(~x"//memberdef[@kind='typedef']/name/text()"ls)
-      |> Enum.map(&normalize_xpath_text/1)
-    rescue
-      _ -> []
-    end
-  end
-
-  # Extract enum type names from XML content
-  defp extract_enum_types_from_xml(xml_content) do
-    try do
-      xml_content
-      |> xpath(~x"//memberdef[@kind='enum']/name/text()"ls)
-      |> Enum.map(&normalize_xpath_text/1)
-    rescue
-      _ -> []
-    end
-  end
-
-  # Extract innerclass type names from XML content (types referenced but defined elsewhere)
-  defp extract_innerclass_types_from_xml(xml_content) do
-    try do
-      xml_content
-      |> xpath(~x"//innerclass/text()"ls)
-      |> Enum.map(&normalize_xpath_text/1)
-    rescue
-      _ -> []
-    end
-  end
-
-  # Derive module name from XML filename
-  defp derive_module_name_from_filename(filename) do
-    simple_filename_to_module(filename)
-  end
-
-  # Derive module name from struct name dynamically by checking XML files
-  defp derive_module_name_from_struct_name(struct_name) do
-    # Get cached struct-to-module mapping
-    struct_mapping = get_cached_struct_mapping()
-
-    # Try to find the struct in our mapping
-    case Map.get(struct_mapping, struct_name) do
-      # Fallback to struct name if not found
-      nil -> struct_name
-      module_name -> module_name
-    end
-  end
-
-  # Get cached struct-to-module mapping, building it once if not already cached
-  defp get_cached_struct_mapping() do
-    case :ets.lookup(:doxygenex_cache, :struct_mapping) do
-      [{:struct_mapping, mapping}] ->
-        mapping
-
-      [] ->
-        start_time = System.monotonic_time(:millisecond)
-        mapping = build_struct_to_module_mapping()
-        build_time = System.monotonic_time(:millisecond) - start_time
-
-        if build_time > 100 do
-          Logger.info("Struct mapping build took #{build_time}ms")
+        else
+          Enum.map(group, &{&1, &1.base_module})
         end
 
-        :ets.insert(:doxygenex_cache, {:struct_mapping, mapping})
-        mapping
-    end
-  rescue
-    ArgumentError ->
-      # ETS table doesn't exist, create it and try again
-      :ets.new(:doxygenex_cache, [:named_table, :public, :set])
-      get_cached_struct_mapping()
-  end
+      Enum.reduce(resolved_entries, {f_map, p_map}, fn {entry, mod}, {f_acc, p_acc} ->
+        f_acc = Map.put(f_acc, entry.xml_path, mod)
 
-  # Build a mapping of struct names to their containing module files
-  defp build_struct_to_module_mapping() do
-    xml_dir = configured_xml_dir()
-
-    if File.exists?(xml_dir) do
-      xml_dir
-      |> File.ls!()
-      |> Enum.filter(&String.ends_with?(&1, ".xml"))
-      |> Enum.reduce(%{}, fn filename, acc ->
-        xml_path = Path.join(xml_dir, filename)
-        extract_struct_to_module_mapping(xml_path, acc)
+        if entry.loc_file != "" do
+          {Map.put(f_acc, entry.loc_file, mod), Map.put(p_acc, entry.loc_file, mod)}
+        else
+          {f_acc, p_acc}
+        end
       end)
+    end)
+  end
+
+  defp smallest_unique_dir_depth(distinct_dirs) do
+    max_len = distinct_dirs |> Enum.map(&length/1) |> Enum.max(fn -> 1 end)
+
+    Enum.find(1..max(max_len, 1), max_len, fn k ->
+      prefixes = Enum.map(distinct_dirs, &dir_prefix(&1, k))
+      length(Enum.uniq(prefixes)) == length(distinct_dirs)
+    end)
+  end
+
+  defp dir_prefix([], _k), do: ""
+
+  defp dir_prefix(segments, k) do
+    segments
+    |> Enum.take(-k)
+    |> Enum.join("_")
+    |> String.replace(~r/[^a-zA-Z0-9_]/, "_")
+    |> String.trim("_")
+  end
+
+  defp index_file_compound(parsed_xml, module_name, acc) do
+    if xpath(parsed_xml, ~x"//compounddef/@kind"s) != "file" do
+      acc
     else
-      # Fallback to empty mapping if XML directory not found
-      %{}
+      do_index_file_compound(parsed_xml, module_name, acc)
     end
   end
 
-  # Extract struct-to-module mappings from a single XML file
-  defp extract_struct_to_module_mapping(xml_path, acc) do
-    try do
-      case File.read(xml_path) do
-        {:ok, xml_content} ->
-          filename = Path.basename(xml_path, ".xml")
-          module_name = simple_filename_to_module(filename)
+  defp do_index_file_compound(parsed_xml, module_name, acc) do
+    compound_id = xpath(parsed_xml, ~x"//compounddef/@id"s)
 
-          # Extract struct names defined in this file
-          struct_names = extract_struct_names_from_xml(xml_content)
-
-          # Map each struct to this module
-          Enum.reduce(struct_names, acc, fn struct_name, mapping ->
-            # Convert struct name to lowercase with underscores for consistency
-            normalized_name =
-              struct_name
-              |> String.downcase()
-              |> String.replace(~r/([a-z])([A-Z])/, "\\1_\\2")
-              |> String.replace(~r/\s+/, "_")
-
-            Map.put(mapping, normalized_name, module_name)
-          end)
-
-        {:error, _} ->
-          acc
+    acc =
+      if compound_id != "" do
+        put_in(acc.by_refid[compound_id], "#{module_name}.html")
+      else
+        acc
       end
-    rescue
-      _ -> acc
+
+    allowed_macros = Application.get_env(:doxygen_ex, :allowed_macros, :all)
+
+    acc =
+      parsed_xml
+      |> xpath(~x"//memberdef[@prot='public']"l)
+      |> Enum.reduce(acc, fn member, m_acc ->
+        kind = xpath(member, ~x"./@kind"s)
+        id = xpath(member, ~x"./@id"s)
+        name = xpath(member, ~x"./name/text()"s)
+
+        case kind do
+          "function" when name != "" ->
+            argsstring = xpath(member, ~x"./argsstring/text()"s)
+            arity = ParseStructs.count_params(argsstring)
+            target = "#{module_name}.html##{name}/#{arity}"
+            put_symbol_target(m_acc, id, name, target)
+
+          "define" when name != "" ->
+            if allowed_macros == :all or Enum.any?(allowed_macros, &(to_string(&1) == name)) do
+              arity = member |> xpath(~x"./param"l) |> length()
+              target = "#{module_name}.html##{name}/#{arity}"
+              put_symbol_target(m_acc, id, name, target)
+            else
+              m_acc
+            end
+
+          "typedef" when name != "" ->
+            target = "#{module_name}.html##{name}"
+
+            m_acc
+            |> put_symbol_target(id, name, target)
+            |> put_type_module(name, module_name)
+
+          "enum" ->
+            location = xpath(member, ~x"./location"o)
+            enum_name = XmlProcessor.normalize_enum_name(name, location)
+            target = "#{module_name}.html##{enum_name}"
+
+            m_acc =
+              m_acc
+              |> put_symbol_target(id, if(name != "", do: enum_name, else: ""), target)
+              |> then(fn s ->
+                if name != "", do: put_type_module(s, enum_name, module_name), else: s
+              end)
+
+            member
+            |> xpath(~x"./enumvalue"l)
+            |> Enum.reduce(m_acc, fn ev, e_acc ->
+              ev_id = xpath(ev, ~x"./@id"s)
+              ev_name = xpath(ev, ~x"./name/text()"s)
+              put_symbol_target(e_acc, ev_id, ev_name, target)
+            end)
+
+          _ ->
+            m_acc
+        end
+      end)
+
+    parsed_xml
+    |> xpath(~x"//innerclass"l)
+    |> Enum.reduce(acc, fn inner, i_acc ->
+      ic_refid = xpath(inner, ~x"./@refid"s)
+      ic_name = xpath(inner, ~x"./text()"s) |> normalize_xpath_text() |> String.trim()
+
+      if ic_name != "" and (ic_refid == "" or String.starts_with?(ic_refid, "struct")) do
+        target = "#{module_name}.html##{ic_name}"
+
+        i_acc
+        |> put_symbol_target(ic_refid, ic_name, target)
+        |> put_type_module(ic_name, module_name)
+      else
+        i_acc
+      end
+    end)
+  end
+
+  defp index_struct_compound(parsed_xml, filename, path_to_module, acc) do
+    kind = xpath(parsed_xml, ~x"//compounddef/@kind"s)
+
+    if kind == "struct" do
+      compound_id = xpath(parsed_xml, ~x"//compounddef/@id"s)
+      struct_name = xpath(parsed_xml, ~x"//compounddef/compoundname/text()"s) |> String.trim()
+      source_file = xpath(parsed_xml, ~x"//compounddef/location/@file"s)
+
+      module_name =
+        cond do
+          source_file != "" ->
+            Map.get(path_to_module, source_file) || DoxygenEx.generate_module_name(source_file)
+
+          true ->
+            simple_filename_to_module(Path.basename(filename, ".xml"))
+        end
+
+      if struct_name != "" do
+        target = "#{module_name}.html##{struct_name}"
+
+        acc =
+          acc
+          |> put_new_symbol_target(compound_id, struct_name, target)
+          |> put_new_type_module(struct_name, module_name)
+
+        parsed_xml
+        |> xpath(~x".//memberdef[@kind='variable' and @prot='public']"l)
+        |> Enum.reduce(acc, fn field, f_acc ->
+          field_id = xpath(field, ~x"./@id"s)
+
+          if field_id != "" do
+            %{f_acc | by_refid: Map.put_new(f_acc.by_refid, field_id, target)}
+          else
+            f_acc
+          end
+        end)
+      else
+        acc
+      end
+    else
+      acc
     end
   end
 
-  # Extract struct names from XML content
-  defp extract_struct_names_from_xml(xml_content) do
-    try do
-      xml_content = if is_binary(xml_content), do: SweetXml.parse(xml_content), else: xml_content
+  defp put_symbol_target(acc, id, name, target) do
+    acc =
+      if is_binary(id) and id != "" do
+        %{acc | by_refid: Map.put(acc.by_refid, id, target)}
+      else
+        acc
+      end
 
-      # Extract from compounddef elements (main struct definitions)
-      main_structs =
-        xml_content
-        |> xpath(~x"//compounddef[@kind='struct']/compoundname/text()"ls)
-        |> Enum.map(&normalize_xpath_text/1)
-
-      # Extract from memberdef elements (nested struct definitions)
-      nested_structs =
-        xml_content
-        |> xpath(~x"//memberdef[@kind='variable']/type/text()"ls)
-        |> Enum.map(&normalize_xpath_text/1)
-        |> Enum.filter(&String.starts_with?(&1, "struct "))
-        |> Enum.map(&String.replace_prefix(&1, "struct ", ""))
-        |> Enum.map(&String.trim/1)
-
-      (main_structs ++ nested_structs)
-      |> Enum.uniq()
-      |> Enum.reject(&(&1 == ""))
-    rescue
-      _ -> []
+    if is_binary(name) and name != "" do
+      %{acc | by_name: Map.put_new(acc.by_name, name, target)}
+    else
+      acc
     end
+  end
+
+  defp put_new_symbol_target(acc, id, name, target) do
+    acc =
+      if is_binary(id) and id != "" do
+        %{acc | by_refid: Map.put_new(acc.by_refid, id, target)}
+      else
+        acc
+      end
+
+    if is_binary(name) and name != "" do
+      %{acc | by_name: Map.put_new(acc.by_name, name, target)}
+    else
+      acc
+    end
+  end
+
+  defp put_type_module(acc, type_name, module_name) do
+    %{acc | type_mapping: Map.put(acc.type_mapping, type_name, module_name)}
+  end
+
+  defp put_new_type_module(acc, type_name, module_name) do
+    %{acc | type_mapping: Map.put_new(acc.type_mapping, type_name, module_name)}
   end
 
   # Simple filename to module conversion without recursion (for mapping building)
@@ -799,30 +935,6 @@ defmodule DoxygenEx.Parser do
       true ->
         filename
     end
-  end
-
-  # Helper to extract module name from struct name (kept for backward compatibility)
-  defp module_name_from_struct(struct_name) do
-    derive_module_name_from_struct_name(struct_name)
-  end
-
-  defp configure_xml_dir(xml_dir) when is_binary(xml_dir) do
-    Application.put_env(:doxygen_ex, :xml_dir, xml_dir)
-    # A new run must see regenerated XML even when the directory is unchanged.
-    clear_type_mapping_cache()
-  end
-
-  defp configure_xml_dir(_), do: :ok
-
-  defp configured_xml_dir do
-    Application.get_env(:doxygen_ex, :xml_dir, "doc/xml")
-  end
-
-  defp clear_type_mapping_cache do
-    :ets.delete(:doxygenex_cache, :type_mapping)
-    :ets.delete(:doxygenex_cache, :struct_mapping)
-  rescue
-    ArgumentError -> :ok
   end
 
   defp normalize_xpath_text(value) when is_binary(value), do: value
