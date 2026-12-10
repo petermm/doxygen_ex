@@ -6,7 +6,7 @@ defmodule Mix.Tasks.DoxygenEx do
 
   ## Usage
 
-      mix doxygen_ex --xml-dir path/to/xml --output-dir docs/api
+      mix doxygen_ex --xml-dir path/to/xml --output-dir docs/api [--fail-on-empty]
 
   By default, converts XML files from `doc/xml/` to HTML documentation in `doc/api/`.
   """
@@ -20,18 +20,19 @@ defmodule Mix.Tasks.DoxygenEx do
 
     {opts, positional, invalid} =
       OptionParser.parse(args,
-        strict: [xml_dir: :string, output_dir: :string],
+        strict: [xml_dir: :string, output_dir: :string, fail_on_empty: :boolean],
         aliases: [x: :xml_dir, o: :output_dir]
       )
 
     if positional != [] or invalid != [] do
       Mix.raise(
-        "Invalid arguments. Usage: mix doxygen_ex --xml-dir path/to/xml --output-dir path/to/output"
+        "Invalid arguments. Usage: mix doxygen_ex --xml-dir path/to/xml --output-dir path/to/output [--fail-on-empty]"
       )
     end
 
     xml_path = Keyword.get(opts, :xml_dir, "doc/xml/")
     output_path = Keyword.get(opts, :output_dir, "doc/api")
+    fail_on_empty? = Keyword.get(opts, :fail_on_empty, false)
 
     Mix.shell().info("Generating documentation from Doxygen XML...")
     Mix.shell().info("Source: #{xml_path}")
@@ -40,7 +41,7 @@ defmodule Mix.Tasks.DoxygenEx do
     unless File.dir?(xml_path), do: Mix.raise("XML directory does not exist: #{xml_path}")
 
     try do
-      DoxygenEx.convert(xml_path, output_path)
+      DoxygenEx.convert(xml_path, output_path, fail_on_empty: fail_on_empty?)
     rescue
       e in DoxygenEx.ParseError -> Mix.raise(Exception.message(e))
     end

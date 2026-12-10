@@ -59,12 +59,15 @@ mix doxygen_ex --xml-dir /path/to/c-project/doc/xml --output-dir doc/api
 ```
 
 Short options are `-x` for the XML directory and `-o` for the output directory.
+Pass `--fail-on-empty` in CI to fail if no documentable C modules are found.
 Unknown flags and positional arguments are rejected. A missing XML directory
 is an error. The library entrypoint is:
 
 ```elixir
 DoxygenEx.convert("/path/to/xml", "/path/to/html")
 # => :ok
+
+DoxygenEx.convert("/path/to/xml", "/path/to/html", fail_on_empty: true)
 ```
 
 ## Project settings
@@ -122,7 +125,7 @@ config :doxygen_ex, :allowed_macros, ["ATOM_STR", "GET_LIST_ENTRY"]
 mix format --check-formatted
 mix compile --warnings-as-errors
 mix test
-mix doxygen_ex
+mix doxygen_ex --fail-on-empty
 ```
 
 Spot-check `doc/api/index.html` and affected module pages after changing the

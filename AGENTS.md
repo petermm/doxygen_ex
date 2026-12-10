@@ -20,7 +20,7 @@
 - `lib/doxygen_ex/parse_structs.ex` - `ExDoc.ModuleNode` and `ExDoc.DocNode` construction
 - `lib/doxygen_ex/language_c.ex` - `ExDoc.Language` implementation for C
 - `lib/doxygen_ex/performance_benchmark.ex` - local benchmarking helpers
-- `lib/mix/tasks/doxygen_ex.ex` - `mix doxygen_ex` CLI task (`--xml-dir` / `-x`, `--output-dir` / `-o`)
+- `lib/mix/tasks/doxygen_ex.ex` - `mix doxygen_ex` CLI task (`--xml-dir` / `-x`, `--output-dir` / `-o`, `--fail-on-empty`)
 - `test/` - ExUnit suite, including `test/doxygenex/fixtures/` and `test/doxygenex/regression_test.exs`
 - `.github/workflows/ci.yml` - CI workflow (formatting, strict compile, `mix test`, fixture docs check)
 
@@ -44,10 +44,10 @@ mix compile --warnings-as-errors
 mix test
 ```
 
-4. Generate docs (default paths or explicit paths):
+4. Generate docs (default paths or explicit paths; pass `--fail-on-empty` in CI):
 ```sh
 mix doxygen_ex
-mix doxygen_ex --xml-dir path/to/xml --output-dir path/to/output
+mix doxygen_ex --xml-dir path/to/xml --output-dir path/to/output --fail-on-empty
 ```
 
 5. Fixture smoke check (matches CI):

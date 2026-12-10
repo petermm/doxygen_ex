@@ -656,4 +656,20 @@ defmodule DoxygenEx.RegressionTest do
     assert Enum.any?(modules["b_utils"], &(&1.name == :utils_b_fn))
     assert Enum.map(modules["foo"], & &1.name) |> Enum.sort() == [:foo_c_fn, :foo_h_fn]
   end
+
+  test "fails on empty XML directory only when fail_on_empty is enabled" do
+    empty_dir = create_temp_xml_dir([])
+    out = Path.join(empty_dir, "html")
+    on_exit(fn -> cleanup_temp_dir(empty_dir) end)
+
+    assert DoxygenEx.convert(empty_dir, out) == :ok
+
+    assert_raise DoxygenEx.ParseError, ~r/#{Regex.escape(empty_dir)}/, fn ->
+      DoxygenEx.convert(empty_dir, out, fail_on_empty: true)
+    end
+
+    assert_raise Mix.Error, ~r/No documentable C modules found/, fn ->
+      Mix.Tasks.DoxygenEx.run(["--xml-dir", empty_dir, "--output-dir", out, "--fail-on-empty"])
+    end
+  end
 end

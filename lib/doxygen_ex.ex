@@ -16,13 +16,15 @@ defmodule DoxygenEx do
 
   - `xml_dir` - Directory containing Doxygen XML files
   - `output_dir` - Output directory for generated documentation
+  - `opts` - Keyword options (`fail_on_empty: boolean()`, default `false`)
 
   ## Example
 
       DoxygenEx.convert("doctest/xml", "docs/api")
   """
-  def convert(xml_dir, output_dir) do
+  def convert(xml_dir, output_dir, opts \\ []) do
     start_time = System.monotonic_time(:millisecond)
+    fail_on_empty? = Keyword.get(opts, :fail_on_empty, false)
     Logger.info("Converting Doxygen XML from #{xml_dir} to #{output_dir}")
 
     # Parse XML files and extract modules
@@ -30,6 +32,13 @@ defmodule DoxygenEx do
     modules = Parser.parse_xml_directory(xml_dir)
     parse_time = System.monotonic_time(:millisecond) - parse_start_time
     Logger.info("XML parsing took #{parse_time}ms")
+
+    if fail_on_empty? and modules == [] do
+      raise DoxygenEx.ParseError,
+        path: xml_dir,
+        reason: :empty,
+        message: "No documentable C modules found in XML directory: #{xml_dir}"
+    end
 
     # Generate ExDoc documentation
     doc_start_time = System.monotonic_time(:millisecond)
@@ -180,32 +189,28 @@ defmodule DoxygenEx do
     |> Path.join("*.html")
     |> Path.wildcard()
     |> Enum.each(fn html_file ->
-      case File.read(html_file) do
-        {:ok, content} ->
-          highlighted_content =
-            Regex.replace(
-              ~r/<h1 class="signature" translate="no">([^<]+)<\/h1>/,
-              content,
-              fn full, signature ->
-                if c_function_signature?(signature) do
-                  highlighted_signature =
-                    signature
-                    |> html_unescape()
-                    |> Makeup.highlight_inner_html(lexer: Makeup.Lexers.CLexer)
+      content = File.read!(html_file)
 
-                  ~s(<h1 class="signature" translate="no"><code class="makeup c" translate="no">#{highlighted_signature}</code></h1>)
-                else
-                  full
-                end
-              end
-            )
+      highlighted_content =
+        Regex.replace(
+          ~r/<h1 class="signature" translate="no">([^<]+)<\/h1>/,
+          content,
+          fn full, signature ->
+            if c_function_signature?(signature) do
+              highlighted_signature =
+                signature
+                |> html_unescape()
+                |> Makeup.highlight_inner_html(lexer: Makeup.Lexers.CLexer)
 
-          if highlighted_content != content do
-            File.write!(html_file, highlighted_content)
+              ~s(<h1 class="signature" translate="no"><code class="makeup c" translate="no">#{highlighted_signature}</code></h1>)
+            else
+              full
+            end
           end
+        )
 
-        {:error, reason} ->
-          Logger.warning("Failed to read generated HTML file #{html_file}: #{reason}")
+      if highlighted_content != content do
+        File.write!(html_file, highlighted_content)
       end
     end)
   end
