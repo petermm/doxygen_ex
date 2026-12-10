@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doxygen>
+  <compounddef kind="file">
+    <compoundname>complete_module.c</compoundname>
+    <briefdescription>
+      <para>Complete module demonstrating all supported element types</para>
+    </briefdescription>
+    <detaileddescription>
+      <para>This module contains examples of functions, enums, macros, and typedefs to test comprehensive parsing.</para>
+    </detaileddescription>
+    
+    <!-- Function definition -->
+    <memberdef kind="function" prot="public">
+      <name>module_function</name>
+      <type>int</type>
+      <definition>int module_function</definition>
+      <argsstring>(const char *input, int *output)</argsstring>
+      <briefdescription>
+        <para>Primary module function</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>This function processes input data and produces output results.</para>
+        <parameterlist kind="param">
+          <parameteritem>
+            <parameternamelist><parametername>input</parametername></parameternamelist>
+            <parameterdescription><para>Input string to process</para></parameterdescription>
+          </parameteritem>
+          <parameteritem>
+            <parameternamelist><parametername>output</parametername></parameternamelist>
+            <parameterdescription><para>Pointer to store output result</para></parameterdescription>
+          </parameteritem>
+        </parameterlist>
+        <simplesect kind="return">
+          <para>Returns 0 on success, negative value on error</para>
+        </simplesect>
+      </detaileddescription>
+      <location file="complete_module.c" line="45"/>
+      <param><type>const char *</type><declname>input</declname></param>
+      <param><type>int *</type><declname>output</declname></param>
+    </memberdef>
+    
+    <!-- Helper function -->
+    <memberdef kind="function" prot="public">
+      <name>helper_function</name>
+      <type>void</type>
+      <definition>void helper_function</definition>
+      <argsstring>(void)</argsstring>
+      <briefdescription>
+        <para>Helper utility function</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>Performs internal cleanup and maintenance tasks.</para>
+      </detaileddescription>
+      <location file="complete_module.c" line="65"/>
+    </memberdef>
+    
+    <!-- Enum definition -->
+    <memberdef kind="enum" prot="public">
+      <name>ModuleStatus</name>
+      <briefdescription>
+        <para>Module operation status codes</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>Enumeration of possible status values returned by module operations.</para>
+      </detaileddescription>
+      <enumvalue>
+        <name>MODULE_SUCCESS</name>
+        <initializer>= 0</initializer>
+        <briefdescription><para>Operation completed successfully</para></briefdescription>
+      </enumvalue>
+      <enumvalue>
+        <name>MODULE_ERROR</name>
+        <initializer>= -1</initializer>
+        <briefdescription><para>General error occurred</para></briefdescription>
+      </enumvalue>
+      <enumvalue>
+        <name>MODULE_INVALID_INPUT</name>
+        <initializer>= -2</initializer>
+        <briefdescription><para>Invalid input provided</para></briefdescription>
+      </enumvalue>
+      <location file="complete_module.h" line="20"/>
+    </memberdef>
+    
+    <!-- Macro definitions -->
+    <memberdef kind="define" prot="public">
+      <name>ATOM_STR</name>
+      <initializer>(x)</initializer>
+      <briefdescription>
+        <para>Convert value to string</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>Utility macro for converting values to string representation.</para>
+      </detaileddescription>
+      <location file="complete_module.h" line="30"/>
+    </memberdef>
+    
+    <memberdef kind="define" prot="public">
+      <name>MODULE_VERSION</name>
+      <initializer>"1.0.0"</initializer>
+      <briefdescription>
+        <para>Module version string</para>
+      </briefdescription>
+      <location file="complete_module.h" line="35"/>
+    </memberdef>
+    
+    <!-- Typedef definition -->
+    <memberdef kind="typedef" prot="public">
+      <name>ModuleHandle</name>
+      <type>struct ModuleContext *</type>
+      <briefdescription>
+        <para>Opaque handle for module operations</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>Type definition for module context handles used in the public API.</para>
+      </detaileddescription>
+      <location file="complete_module.h" line="40"/>
+    </memberdef>
+    
+    <location file="complete_module.c"/>
+  </compounddef>
+</doxygen>

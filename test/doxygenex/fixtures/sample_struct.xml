@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doxygen>
+  <compounddef kind="struct">
+    <compoundname>SampleStruct</compoundname>
+    <briefdescription>
+      <para>Sample struct for testing</para>
+    </briefdescription>
+    <detaileddescription>
+      <para>Detailed description of the sample struct.</para>
+    </detaileddescription>
+    <memberdef kind="variable" prot="public">
+      <name>id</name>
+      <type>int</type>
+      <briefdescription><para>Unique identifier</para></briefdescription>
+    </memberdef>
+    <memberdef kind="variable" prot="public">
+      <name>name</name>
+      <type>char *</type>
+      <briefdescription><para>Name string</para></briefdescription>
+    </memberdef>
+    <memberdef kind="variable" prot="public">
+      <name>data</name>
+      <type>void *</type>
+      <briefdescription><para>Generic data pointer</para></briefdescription>
+    </memberdef>
+    <memberdef kind="variable" prot="public">
+      <name>count</name>
+      <type>unsigned int</type>
+      <briefdescription><para>Item count</para></briefdescription>
+    </memberdef>
+    <location file="sample.h" line="10"/>
+  </compounddef>
+</doxygen>

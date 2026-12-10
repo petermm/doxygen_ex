@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doxygen>
+  <compounddef kind="file">
+    <compoundname>sample.c</compoundname>
+    <memberdef kind="function" prot="public">
+      <name>sample_function</name>
+      <type>int</type>
+      <definition>int sample_function</definition>
+      <argsstring>(Context *ctx, int arg1, char *arg2)</argsstring>
+      <briefdescription>
+        <para>Sample function for testing</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>This is a detailed description of the sample function.</para>
+        <parameterlist kind="param">
+          <parameteritem>
+            <parameternamelist><parametername>ctx</parametername></parameternamelist>
+            <parameterdescription><para>The context parameter</para></parameterdescription>
+          </parameteritem>
+          <parameteritem>
+            <parameternamelist><parametername>arg1</parametername></parameternamelist>
+            <parameterdescription><para>First integer argument</para></parameterdescription>
+          </parameteritem>
+          <parameteritem>
+            <parameternamelist><parametername>arg2</parametername></parameternamelist>
+            <parameterdescription><para>String argument</para></parameterdescription>
+          </parameteritem>
+        </parameterlist>
+        <simplesect kind="return">
+          <para>Returns 0 on success, -1 on error</para>
+        </simplesect>
+      </detaileddescription>
+      <location file="sample.c" line="42"/>
+      <param><type>Context *</type><declname>ctx</declname></param>
+      <param><type>int</type><declname>arg1</declname></param>
+      <param><type>char *</type><declname>arg2</declname></param>
+    </memberdef>
+  </compounddef>
+</doxygen>

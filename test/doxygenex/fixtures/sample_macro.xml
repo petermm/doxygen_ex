@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doxygen>
+  <compounddef kind="file">
+    <compoundname>sample.h</compoundname>
+    <memberdef kind="define" prot="public">
+      <name>ATOM_STR</name>
+      <initializer>(x)</initializer>
+      <briefdescription>
+        <para>Convert atom to string representation</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>This macro converts an atom value to its string representation for debugging and display purposes.</para>
+      </detaileddescription>
+      <location file="sample.h" line="15"/>
+    </memberdef>
+    <memberdef kind="define" prot="public">
+      <name>TERM_DEBUG</name>
+      <initializer></initializer>
+      <briefdescription>
+        <para>Enable term debugging</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>When defined, enables additional debugging output for term operations.</para>
+      </detaileddescription>
+      <location file="sample.h" line="20"/>
+    </memberdef>
+    <memberdef kind="define" prot="public">
+      <name>CONTEXT_T</name>
+      <initializer>struct Context</initializer>
+      <briefdescription>
+        <para>Context type alias</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>Provides a convenient alias for the Context structure type.</para>
+      </detaileddescription>
+      <location file="sample.h" line="25"/>
+    </memberdef>
+  </compounddef>
+</doxygen>

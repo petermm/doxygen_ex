@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doxygen>
+  <compounddef kind="file">
+    <compoundname>sample.h</compoundname>
+    <memberdef kind="enum" prot="public">
+      <name>SampleEnum</name>
+      <briefdescription>
+        <para>Sample enumeration for testing</para>
+      </briefdescription>
+      <detaileddescription>
+        <para>This enumeration demonstrates various enum values with descriptions.</para>
+      </detaileddescription>
+      <enumvalue>
+        <name>SAMPLE_FIRST</name>
+        <initializer>= 0</initializer>
+        <briefdescription><para>First enum value</para></briefdescription>
+        <detaileddescription><para>Detailed description of the first value.</para></detaileddescription>
+      </enumvalue>
+      <enumvalue>
+        <name>SAMPLE_SECOND</name>
+        <initializer>= 1</initializer>
+        <briefdescription><para>Second enum value</para></briefdescription>
+        <detaileddescription><para>Detailed description of the second value.</para></detaileddescription>
+      </enumvalue>
+      <enumvalue>
+        <name>SAMPLE_THIRD</name>
+        <initializer>= 2</initializer>
+        <briefdescription><para>Third enum value</para></briefdescription>
+      </enumvalue>
+      <enumvalue>
+        <name>SAMPLE_MAX</name>
+        <briefdescription><para>Maximum enum value marker</para></briefdescription>
+      </enumvalue>
+      <location file="sample.h" line="25"/>
+    </memberdef>
+  </compounddef>
+</doxygen>
