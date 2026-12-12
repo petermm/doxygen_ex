@@ -16,7 +16,8 @@ defmodule DoxygenEx do
 
   - `xml_dir` - Directory containing Doxygen XML files
   - `output_dir` - Output directory for generated documentation
-  - `opts` - Keyword options (`fail_on_empty: boolean()`, default `false`)
+  - `opts` - `:fail_on_empty` rejects empty input; `:mermaid` exports and links
+    Mermaid collaboration diagrams for structs. Both default to `false`.
 
   ## Example
 
@@ -42,7 +43,7 @@ defmodule DoxygenEx do
 
     # Generate ExDoc documentation
     doc_start_time = System.monotonic_time(:millisecond)
-    result = generate_documentation(modules, output_dir)
+    result = generate_documentation(modules, output_dir, opts)
     doc_time = System.monotonic_time(:millisecond) - doc_start_time
     Logger.info("Documentation generation took #{doc_time}ms")
 
@@ -53,7 +54,10 @@ defmodule DoxygenEx do
   end
 
   # Generate ExDoc documentation
-  defp generate_documentation(modules, output_dir) do
+  defp generate_documentation(modules, output_dir, opts) do
+    {modules, assets} =
+      if opts[:mermaid], do: link_diagrams(modules), else: {modules, %{}}
+
     # Create ExDoc configuration using centralized config
     base_config = Config.exdoc_config()
 
@@ -71,6 +75,7 @@ defmodule DoxygenEx do
     formatter_config =
       ExDoc.Formatter.Config.build(base_config.project, base_config.version,
         output: output_dir,
+        assets: assets,
         source_url: base_config.source_url,
         homepage_url: base_config.homepage_url,
         main: main_page,
@@ -102,6 +107,26 @@ defmodule DoxygenEx do
 
     Logger.info("Documentation generated in #{output_dir}")
     :ok
+  end
+
+  defp link_diagrams(modules) do
+    {modules, files} =
+      Enum.map_reduce(modules, [], fn {module, items}, files ->
+        {items, files} =
+          Enum.map_reduce(items, files, fn
+            %{mermaid: graph} = item, acc when is_binary(graph) ->
+              filename = URI.encode("#{module}.#{item.name}", &URI.char_unreserved?/1) <> ".mmd"
+              link = "[Collaboration diagram (Mermaid source)](diagrams/#{URI.encode(filename)})"
+              {%{item | doc: item.doc <> "\n\n" <> link}, [{filename, graph} | acc]}
+
+            item, acc ->
+              {item, acc}
+          end)
+
+        {{module, items}, files}
+      end)
+
+    {modules, if(files == [], do: %{}, else: %{files => "diagrams"})}
   end
 
   defp default_main_page([%ExDoc.ModuleNode{id: id} | _]) when is_binary(id), do: id

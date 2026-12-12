@@ -323,6 +323,7 @@ defmodule DoxygenEx.XmlProcessor do
       brief: struct_element |> xpath(~x"./briefdescription/para"o),
       detailed: struct_element |> xpath(~x"./detaileddescription"o),
       location: struct_element |> xpath(~x"./location"o),
+      mermaid: DoxygenEx.Mermaid.collaboration_graph(struct_element),
       members: members
     }
   end
@@ -529,6 +530,7 @@ defmodule DoxygenEx.XmlProcessor do
       type: :type,
       signature: type_definition,
       doc: doc_content,
+      mermaid: data.mermaid,
       source: build_source_info_fast(data.location)
     }
   end

@@ -70,6 +70,26 @@ DoxygenEx.convert("/path/to/xml", "/path/to/html")
 DoxygenEx.convert("/path/to/xml", "/path/to/html", fail_on_empty: true)
 ```
 
+## Mermaid collaboration diagrams
+
+Run `mix doxygen_ex --mermaid` or pass `mermaid: true` to `DoxygenEx.convert/3`
+to export `diagrams/<module>.<struct>.mmd` files and link them from the struct
+documentation. Open a file in a Mermaid viewer or paste its contents into a
+`mermaid` Markdown fence. The HTML does not load a JavaScript renderer.
+
+Each arrow points from a struct to a type it uses. Labels show the member names
+when Doxygen supplies them. The outlined node is the documented struct.
+The converter reads `<collaborationgraph>` directly from the XML. Structs without
+a graph have no diagram link.
+
+Custom documentation builds can use the `:mermaid` field on parsed structs
+without enabling file export:
+
+```elixir
+struct = DoxygenEx.ParseStructs.parse_struct_file("doc/xml/struct_context.xml")
+if struct.mermaid, do: File.write!("Context.mmd", struct.mermaid)
+```
+
 ## Project settings
 
 Add configuration in the consuming Mix project's `config/config.exs`:

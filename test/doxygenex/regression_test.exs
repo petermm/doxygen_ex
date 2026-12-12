@@ -45,6 +45,69 @@ defmodule DoxygenEx.RegressionTest do
     assert File.read!(sidebar) =~ "Examples"
   end
 
+  test "collaboration graphs preserve direction, repeated fields and cycles without using labels as IDs" do
+    xml = """
+    <doxygen><compounddef kind="struct" id="struct_root">
+      <compoundname>Root</compoundname>
+      <collaborationgraph>
+        <node id="12"><label>Node &quot;A&quot;</label><childnode refid="12"/></node>
+        <node id="1"><label>Root</label><link refid="struct_root"/>
+          <childnode refid="12"><edgelabel>first</edgelabel><edgelabel>last</edgelabel></childnode>
+          <childnode refid="27"><edgelabel>a|b</edgelabel></childnode>
+        </node>
+        <node id="27"><label>Node &quot;A&quot;</label></node>
+      </collaborationgraph>
+    </compounddef></doxygen>
+    """
+
+    graph = ParseStructs.parse_struct_content(xml, "struct_root.xml").mermaid
+    assert graph =~ "flowchart LR\n"
+    assert graph =~ ~s(n1["Node #34;A#34;"])
+    assert graph =~ ~s(n3["Node #34;A#34;"])
+    assert graph =~ ~s(n2 -->|"first, last"| n1)
+    assert graph =~ ~s(n2 -->|"a#124;b"| n3)
+    assert graph =~ "n1 --> n1"
+    assert graph =~ "style n2 "
+  end
+
+  test "--mermaid links only structs with graphs and a default rebuild removes generated diagrams" do
+    xml = """
+    <doxygen><compounddef kind="struct">
+      <compoundname>Root</compoundname>
+      <collaborationgraph>
+        <node id="1"><label>Root</label><childnode refid="2"/></node>
+        <node id="2"><label>Leaf</label></node>
+      </collaborationgraph>
+      <location file="sample.h" line="10"/>
+    </compounddef></doxygen>
+    """
+
+    leaf = """
+    <doxygen><compounddef kind="struct">
+      <compoundname>Leaf</compoundname><location file="sample.h" line="20"/>
+    </compounddef></doxygen>
+    """
+
+    dir = create_temp_xml_dir([{"struct_root.xml", xml}, {"struct_leaf.xml", leaf}])
+    on_exit(fn -> cleanup_temp_dir(dir) end)
+    output = Path.join(dir, "html")
+    html = Path.join(output, "sample.html")
+    diagram = Path.join(output, "diagrams/sample.Root.mmd")
+
+    Mix.Tasks.DoxygenEx.run(["-x", dir, "-o", output, "--mermaid"])
+    assert File.read!(html) =~ ~s(href="diagrams/sample.Root.mmd")
+    assert Path.wildcard(Path.join(output, "diagrams/*.mmd")) == [diagram]
+
+    assert File.read!(diagram) ==
+             ParseStructs.parse_struct_file(Path.join(dir, "struct_root.xml")).mermaid
+
+    assert ParseStructs.parse_struct_file(Path.join(dir, "struct_leaf.xml")).mermaid == nil
+
+    assert :ok = DoxygenEx.convert(dir, output)
+    refute File.exists?(diagram)
+    refute File.read!(html) =~ ".mmd"
+  end
+
   test "absolute source files use a configurable repository root" do
     Application.put_env(:doxygen_ex, :exdoc,
       source_url: "https://github.com/example/c-api/",
